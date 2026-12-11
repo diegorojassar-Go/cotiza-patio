@@ -23393,18 +23393,18 @@ globalThis.CotizaWord={
   }
 };
 
-/* Extend Guardados without changing saved data, quote photos or counter state. */
+/* Extend Guardados with persistent pinning and independent Word selection. */
 (()=>{
   const selection=new Set(),selectionControls=new Map();let exporting=false;
   const style=document.createElement('style');style.textContent='.saved-word-select{display:flex;align-items:center;gap:10px;min-height:44px;margin:0 0 12px;font-size:15px;color:#334c60;cursor:pointer}.saved-word-select input{width:22px;height:22px;accent-color:#0076ba}.saved-word-tools{display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}.saved-word-tools button{min-height:44px;border:1px solid #d4e0e8;border-radius:10px;padding:9px 13px;background:white;color:#174763;font:inherit;cursor:pointer}.saved-word-footer{margin:20px 0 30px;padding:18px;background:#fff;border:1px solid #d4e0e8;border-radius:14px}.saved-word-footer button{width:100%;min-height:48px;border:0;border-radius:10px;background:#0076ba;color:white;font-size:16px;font-weight:700;cursor:pointer}.saved-word-footer button:disabled{opacity:.5;cursor:default}.saved-word-status{font-size:14px;line-height:1.5;margin:10px 0}.saved-word-note{font-size:14px;color:#5c7182;line-height:1.5}';document.head.append(style);
   style.textContent+='.saved-word-footer{margin:0 0 12px}.saved-word-order{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;padding:0 7px;border-radius:50%;background:#0076ba;color:white;font-weight:700;font-size:16px}.saved-word-order[hidden]{display:none}.saved-card.word-selected{border-color:#0076ba}';
+  style.textContent+='.saved-card{position:relative}.saved-word-select{padding-right:112px}.saved-pin{position:absolute;right:14px;top:14px;min-height:44px;padding:8px 14px;border:1px solid #cbdbe6;border-radius:10px;background:#fff;color:#145575;font:inherit;font-size:14px;font-weight:700;cursor:pointer}.saved-pin[aria-pressed="true"]{background:#e4f3ff;border-color:#8bc5e8;color:#005f96}.saved-card.is-pinned{background:#f7fbff}.saved-pin:disabled{opacity:.5;cursor:default}.saved-group-heading{margin:4px 0 0;padding:7px 2px;color:#42647a;font-size:14px;font-weight:700}.saved-group-heading.separated{margin-top:14px;padding-top:18px;border-top:1px solid #d6e1e9}';
   const tools=document.createElement('div');tools.className='saved-word-tools';
   const all=document.createElement('button');all.type='button';all.textContent='Seleccionar todas';const none=document.createElement('button');none.type='button';none.textContent='Quitar selección';tools.append(all,none);$('savedList').before(tools);
   const footer=document.createElement('div');footer.className='saved-word-footer';
   const count=document.createElement('p');count.className='saved-word-status';
   const button=document.createElement('button');button.type='button';button.id='mergeSavedWord';button.textContent='Unir cotizaciones';
-  const note=document.createElement('p');note.className='saved-word-note';note.textContent='El Word seguirá el orden en que selecciones las cotizaciones: 1, 2, 3… Cada una conserva sus productos y fotografía por separado.';
-  const status=document.createElement('p');status.className='saved-word-status';status.id='savedWordStatus';status.setAttribute('role','status');status.setAttribute('aria-live','polite');footer.append(count,button,note,status);tools.before(footer);
+  const status=document.createElement('p');status.className='saved-word-status';status.id='savedWordStatus';status.setAttribute('role','status');status.setAttribute('aria-live','polite');footer.append(count,button,status);tools.before(footer);
   function sync(){
     for(const id of selection)if(!savedQuotes.some(q=>q.id===id))selection.delete(id);
     const order=new Map([...selection].map((id,index)=>[id,index+1]));
@@ -23412,8 +23412,29 @@ globalThis.CotizaWord={
     count.textContent=selection.size+' cotización(es) seleccionada(s)';button.disabled=exporting||!selection.size||[...selection].some(id=>quotePhotoBusy.has(id));all.disabled=none.disabled=exporting||!savedQuotes.length;footer.hidden=tools.hidden=!savedQuotes.length;
   }
   const originalRender=renderSaved;
-  renderSaved=function(){originalRender();selectionControls.clear();const cards=[...$('savedList').children];savedQuotes.forEach((saved,index)=>{const card=cards[index];if(!card)return;const label=document.createElement('label');label.className='saved-word-select';const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(saved.id);check.disabled=exporting;const badge=document.createElement('span');badge.className='saved-word-order';badge.hidden=true;badge.setAttribute('aria-hidden','true');const caption=document.createElement('span');caption.textContent='Incluir en Word';check.onchange=()=>{check.checked?selection.add(saved.id):selection.delete(saved.id);sync()};label.append(check,badge,caption);card.prepend(label);selectionControls.set(saved.id,{check,badge,card,name:saved.name||'Mi cotización'})});sync()};
-  all.onclick=()=>{savedQuotes.forEach(q=>selection.add(q.id));renderSaved()};none.onclick=()=>{selection.clear();renderSaved()};
+  const displayOrder=()=>savedQuotes.filter(q=>q.pinned===true).concat(savedQuotes.filter(q=>q.pinned!==true));
+  renderSaved=function(){
+    originalRender();selectionControls.clear();const list=$('savedList'),cards=[...list.children],byId=new Map();
+    savedQuotes.forEach((saved,index)=>{
+      const card=cards[index];if(!card)return;byId.set(saved.id,card);card.setAttribute('data-saved-quote-id',saved.id);card.classList.toggle('is-pinned',saved.pinned===true);
+      const label=document.createElement('label');label.className='saved-word-select';const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(saved.id);check.disabled=exporting;
+      const badge=document.createElement('span');badge.className='saved-word-order';badge.hidden=true;badge.setAttribute('aria-hidden','true');const caption=document.createElement('span');caption.textContent='Incluir en Word';
+      check.onchange=()=>{check.checked?selection.add(saved.id):selection.delete(saved.id);sync()};label.append(check,badge,caption);card.prepend(label);selectionControls.set(saved.id,{check,badge,card,name:saved.name||'Mi cotización'});
+      const pin=document.createElement('button');pin.type='button';pin.className='saved-pin';pin.disabled=exporting;pin.textContent=saved.pinned===true?'Desfijar':'Fijar';pin.setAttribute('aria-pressed',String(saved.pinned===true));pin.setAttribute('aria-label',(saved.pinned===true?'Desfijar ':'Fijar ')+(saved.name||'Mi cotización'));
+      pin.onclick=()=>{
+        if(exporting)return;const previous=saved.pinned;saved.pinned=previous!==true;
+        try{persistSaved();renderSaved();status.textContent=saved.pinned?'Cotización fijada arriba como prioritaria.':'Cotización desfijada.'}
+        catch{if(previous===undefined)delete saved.pinned;else saved.pinned=previous;renderSaved();status.textContent='No se pudo guardar la prioridad. Se conservó el estado anterior.'}
+      };card.append(pin);
+    });
+    if(savedQuotes.some(q=>q.pinned===true)){
+      const heading=document.createElement('p');heading.className='saved-group-heading';heading.textContent='Fijadas';list.append(heading);
+      for(const q of displayOrder().filter(q=>q.pinned===true))list.append(byId.get(q.id));
+      if(savedQuotes.some(q=>q.pinned!==true)){const other=document.createElement('p');other.className='saved-group-heading separated';other.textContent='Otras cotizaciones';list.append(other);for(const q of displayOrder().filter(q=>q.pinned!==true))list.append(byId.get(q.id))}
+    }
+    sync();
+  };
+  all.onclick=()=>{displayOrder().forEach(q=>selection.add(q.id));renderSaved()};none.onclick=()=>{selection.clear();renderSaved()};
   async function readPhoto(id){
     const record=await readQuotePhoto(id);if(!record?.blob)return null;
     const blob=record.blob,url=URL.createObjectURL(blob);
