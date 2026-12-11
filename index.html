@@ -23353,17 +23353,17 @@ globalThis.CotizaWord={
   async create(quotes,{library=globalThis.docx,readPhoto=async()=>null}={}){
     if(!Array.isArray(quotes)||!quotes.length)throw Error('Selecciona al menos una cotización.');
     if(!library)throw Error('No se pudo cargar el generador de Word. Vuelve a abrir la aplicación.');
-    const {Document,Paragraph,TextRun,Table,TableRow,TableCell,ImageRun,HeadingLevel,WidthType,AlignmentType,BorderStyle,Packer}=library;
+    const {Document,Paragraph,TextRun,Table,TableRow,TableCell,ImageRun,HeadingLevel,WidthType,AlignmentType,BorderStyle,TableLayoutType,VerticalAlign,Packer}=library;
     const money=n=>new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP',maximumFractionDigits:0}).format(n);
-    const widths=[400,1050,650,3960,1650,1650],children=[];
-    const text=(s,options={})=>new Paragraph({children:[new TextRun({text:String(s),...options})],spacing:{after:80}});
-    const cell=(s,index,header=false)=>new TableCell({width:{size:widths[index],type:WidthType.DXA},shading:header?{fill:'E8EEF3'}:undefined,margins:{top:100,bottom:100,left:85,right:85},children:[new Paragraph({alignment:index===0||index===2?AlignmentType.CENTER:index>=4?AlignmentType.RIGHT:AlignmentType.LEFT,spacing:{after:0},children:[new TextRun({text:String(s),bold:header,size:22})]})]});
+    const widths=[300,900,480,2630,1325,1325],children=[];
+    const text=(s,options={})=>new Paragraph({children:[new TextRun({text:String(s),...options})],spacing:{after:50}});
+    const cell=(s,index,header=false)=>new TableCell({width:{size:widths[index],type:WidthType.DXA},verticalAlign:VerticalAlign.TOP,shading:header?{fill:'E8EEF3'}:undefined,margins:{top:65,bottom:65,left:55,right:55},children:[new Paragraph({alignment:index===0||index===2?AlignmentType.CENTER:index>=4?AlignmentType.RIGHT:AlignmentType.LEFT,spacing:{after:0,line:210},children:[new TextRun({text:String(s),bold:header,size:18})]})]});
     const border={style:BorderStyle.SINGLE,size:4,color:'D9D9D9'};
+    const noBorder={style:BorderStyle.NIL,size:0,color:'FFFFFF'},noBorders={top:noBorder,bottom:noBorder,left:noBorder,right:noBorder,insideHorizontal:noBorder,insideVertical:noBorder};
     for(let index=0;index<quotes.length;index++){
       const q=quotes[index];if(!Array.isArray(q.items)||!q.items.length)throw Error('La cotización «'+(q.name||'Sin nombre')+'» no tiene productos.');
-      const name=q.name||'Mi cotización';children.push(new Paragraph({text:name,heading:HeadingLevel.HEADING_1,pageBreakBefore:index>0,keepNext:true,spacing:{before:0,after:160}}));
-      children.push(text('Cotiza Patio',{size:22}));
-      const date=new Date(q.updatedAt);if(Number.isFinite(date.getTime()))children.push(text('Guardada: '+date.toLocaleString('es-CL'),{size:20,color:'526575'}));
+      const name=q.name||'Mi cotización',left=[],right=[];
+      left.push(new Paragraph({text:(index+1)+') '+name,heading:HeadingLevel.HEADING_1,keepNext:true,spacing:{before:0,after:90}}));
       const rows=[new TableRow({tableHeader:true,children:['N.º','SKU','Cant.','Descripción','Precio unitario','Subtotal'].map((s,i)=>cell(s,i,true))})];
       let total=0,pending=0;
       for(let i=0;i<q.items.length;i++){
@@ -23373,39 +23373,46 @@ globalThis.CotizaWord={
         const subtotal=priced?quantity*item.price:null;if(priced)total+=subtotal;else pending++;
         rows.push(new TableRow({cantSplit:true,children:[i+1,String(item.sku||''),quantity,this.description(item.name,item.sku),priced?money(item.price):'Pendiente',priced?money(subtotal):'Pendiente'].map((s,j)=>cell(s,j))}));
       }
-      children.push(new Table({width:{size:9360,type:WidthType.DXA},columnWidths:widths,rows,borders:{top:border,bottom:border,left:border,right:border,insideHorizontal:border,insideVertical:border}}));
-      children.push(new Paragraph({alignment:AlignmentType.RIGHT,spacing:{before:180,after:120},children:[new TextRun({text:(pending?'Total parcial: ':'Total cotización: ')+(pending===q.items.length?'Pendiente':money(total)),bold:true})]}));
-      if(pending)children.push(text(pending+' producto(s) con precio pendiente, no incluidos en el total parcial.',{size:20}));
+      left.push(new Table({width:{size:6960,type:WidthType.DXA},columnWidths:widths,layout:TableLayoutType.FIXED,rows,borders:{top:border,bottom:border,left:border,right:border,insideHorizontal:border,insideVertical:border}}));
+      left.push(new Paragraph({alignment:AlignmentType.RIGHT,spacing:{before:90,after:60},children:[new TextRun({text:(pending?'Total parcial: ':'Total cotización: ')+(pending===q.items.length?'Pendiente':money(total)),bold:true,size:20})]}));
+      if(pending)left.push(text(pending+' producto(s) con precio pendiente, no incluidos en el total parcial.',{size:17}));
       const photo=await readPhoto(q.id);
       if(photo){
         if(!(photo.data instanceof Uint8Array)||!['jpg','png'].includes(photo.type)||!Number.isFinite(photo.width)||!Number.isFinite(photo.height)||photo.width<=0||photo.height<=0)throw Error('No se pudo preparar la fotografía de «'+name+'».');
-        const scale=Math.min(624/photo.width,260/photo.height,1);
-        children.push(new Paragraph({text:'Fotografía de la cotización',keepNext:true,spacing:{before:180,after:100}}));
-        children.push(new Paragraph({alignment:AlignmentType.CENTER,children:[new ImageRun({type:photo.type,data:photo.data,transformation:{width:Math.max(1,Math.round(photo.width*scale)),height:Math.max(1,Math.round(photo.height*scale))},altText:{title:'Fotografía de '+name,description:'Imagen adjunta a esta cotización',name:'Foto cotización '+(index+1)}})],spacing:{after:120}}));
-      }else children.push(text('Sin fotografía adjunta.',{italics:true,size:20,color:'526575'}));
+        const scale=Math.min(128/photo.width,140/photo.height,1);
+        right.push(new Paragraph({alignment:AlignmentType.CENTER,children:[new TextRun({text:'Fotografía',size:17,color:'526575'})],keepNext:true,spacing:{after:70}}));
+        right.push(new Paragraph({alignment:AlignmentType.CENTER,children:[new ImageRun({type:photo.type,data:photo.data,transformation:{width:Math.max(1,Math.round(photo.width*scale)),height:Math.max(1,Math.round(photo.height*scale))},altText:{title:'Fotografía de '+name,description:'Imagen adjunta a esta cotización',name:'Foto cotización '+(index+1)}})],spacing:{after:0}}));
+      }else right.push(text('Sin fotografía adjunta.',{italics:true,size:17,color:'526575'}));
+      // A borderless two-column block keeps the photo on the right, in normal flow.
+      // Short quotations stay together; long ones can continue naturally across pages.
+      children.push(new Table({width:{size:9360,type:WidthType.DXA},columnWidths:[7200,2160],layout:TableLayoutType.FIXED,borders:noBorders,rows:[new TableRow({cantSplit:q.items.length<=8,children:[new TableCell({width:{size:7200,type:WidthType.DXA},verticalAlign:VerticalAlign.TOP,margins:{top:0,bottom:0,left:0,right:240},children:left}),new TableCell({width:{size:2160,type:WidthType.DXA},verticalAlign:VerticalAlign.TOP,margins:{top:0,bottom:0,left:120,right:120},children:right})]})]}));
+      if(index<quotes.length-1)children.push(new Paragraph({children:[new TextRun({text:'',size:2})],spacing:{before:100,after:300,line:120}}));
     }
-    const document=new Document({creator:'Cotiza Patio',title:'Cotizaciones seleccionadas',description:'Cotizaciones independientes con sus fotografías',styles:{default:{document:{run:{font:'Times New Roman',size:24},paragraph:{spacing:{line:264,after:120}}}},paragraphStyles:[{id:'Heading1',name:'Heading 1',basedOn:'Normal',next:'Normal',quickFormat:true,run:{font:'Times New Roman',size:32,bold:true,color:'000000'},paragraph:{keepNext:true,spacing:{before:240,after:120}}}]},sections:[{properties:{page:{size:{width:12240,height:15840},margin:{top:1440,bottom:1440,left:1440,right:1440}}},children}]});
+    const document=new Document({creator:'Cotiza Patio',title:'Cotizaciones seleccionadas',description:'Cotizaciones numeradas e independientes con sus fotografías a la derecha',styles:{default:{document:{run:{font:'Times New Roman',size:20},paragraph:{spacing:{line:220,after:60}}}},paragraphStyles:[{id:'Heading1',name:'Heading 1',basedOn:'Normal',next:'Normal',quickFormat:true,run:{font:'Times New Roman',size:24,bold:true,color:'000000'},paragraph:{keepNext:true,spacing:{before:0,after:90}}}]},sections:[{properties:{page:{size:{width:12240,height:15840},margin:{top:1440,bottom:1440,left:1440,right:1440}}},children}]});
     return Packer.toBlob(document);
   }
 };
 
 /* Extend Guardados without changing saved data, quote photos or counter state. */
 (()=>{
-  const selection=new Set();let exporting=false;
+  const selection=new Set(),selectionControls=new Map();let exporting=false;
   const style=document.createElement('style');style.textContent='.saved-word-select{display:flex;align-items:center;gap:10px;min-height:44px;margin:0 0 12px;font-size:15px;color:#334c60;cursor:pointer}.saved-word-select input{width:22px;height:22px;accent-color:#0076ba}.saved-word-tools{display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}.saved-word-tools button{min-height:44px;border:1px solid #d4e0e8;border-radius:10px;padding:9px 13px;background:white;color:#174763;font:inherit;cursor:pointer}.saved-word-footer{margin:20px 0 30px;padding:18px;background:#fff;border:1px solid #d4e0e8;border-radius:14px}.saved-word-footer button{width:100%;min-height:48px;border:0;border-radius:10px;background:#0076ba;color:white;font-size:16px;font-weight:700;cursor:pointer}.saved-word-footer button:disabled{opacity:.5;cursor:default}.saved-word-status{font-size:14px;line-height:1.5;margin:10px 0}.saved-word-note{font-size:14px;color:#5c7182;line-height:1.5}';document.head.append(style);
+  style.textContent+='.saved-word-footer{margin:0 0 12px}.saved-word-order{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;padding:0 7px;border-radius:50%;background:#0076ba;color:white;font-weight:700;font-size:16px}.saved-word-order[hidden]{display:none}.saved-card.word-selected{border-color:#0076ba}';
   const tools=document.createElement('div');tools.className='saved-word-tools';
   const all=document.createElement('button');all.type='button';all.textContent='Seleccionar todas';const none=document.createElement('button');none.type='button';none.textContent='Quitar selección';tools.append(all,none);$('savedList').before(tools);
   const footer=document.createElement('div');footer.className='saved-word-footer';
   const count=document.createElement('p');count.className='saved-word-status';
   const button=document.createElement('button');button.type='button';button.id='mergeSavedWord';button.textContent='Unir cotizaciones';
-  const note=document.createElement('p');note.className='saved-word-note';note.textContent='Descarga un Word con cada cotización por separado, en el orden de Guardados, con su fotografía adjunta. Los originales se conservan.';
-  const status=document.createElement('p');status.className='saved-word-status';status.id='savedWordStatus';status.setAttribute('role','status');status.setAttribute('aria-live','polite');footer.append(count,button,note,status);$('savedList').after(footer);
+  const note=document.createElement('p');note.className='saved-word-note';note.textContent='El Word seguirá el orden en que selecciones las cotizaciones: 1, 2, 3… Cada una conserva sus productos y fotografía por separado.';
+  const status=document.createElement('p');status.className='saved-word-status';status.id='savedWordStatus';status.setAttribute('role','status');status.setAttribute('aria-live','polite');footer.append(count,button,note,status);tools.before(footer);
   function sync(){
     for(const id of selection)if(!savedQuotes.some(q=>q.id===id))selection.delete(id);
+    const order=new Map([...selection].map((id,index)=>[id,index+1]));
+    for(const [id,control] of selectionControls){const number=order.get(id);control.check.checked=!!number;control.badge.hidden=!number;control.badge.textContent=number?String(number):'';control.card.classList.toggle('word-selected',!!number);control.check.setAttribute('aria-label','Seleccionar '+control.name+' para unir'+(number?', orden '+number:''));}
     count.textContent=selection.size+' cotización(es) seleccionada(s)';button.disabled=exporting||!selection.size||[...selection].some(id=>quotePhotoBusy.has(id));all.disabled=none.disabled=exporting||!savedQuotes.length;footer.hidden=tools.hidden=!savedQuotes.length;
   }
   const originalRender=renderSaved;
-  renderSaved=function(){originalRender();const cards=[...$('savedList').children];savedQuotes.forEach((saved,index)=>{const card=cards[index];if(!card)return;const label=document.createElement('label');label.className='saved-word-select';const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(saved.id);check.disabled=exporting;check.setAttribute('aria-label','Seleccionar '+(saved.name||'Mi cotización')+' para unir');const caption=document.createElement('span');caption.textContent='Incluir en Word';check.onchange=()=>{check.checked?selection.add(saved.id):selection.delete(saved.id);sync()};label.append(check,caption);card.prepend(label)});sync()};
+  renderSaved=function(){originalRender();selectionControls.clear();const cards=[...$('savedList').children];savedQuotes.forEach((saved,index)=>{const card=cards[index];if(!card)return;const label=document.createElement('label');label.className='saved-word-select';const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(saved.id);check.disabled=exporting;const badge=document.createElement('span');badge.className='saved-word-order';badge.hidden=true;badge.setAttribute('aria-hidden','true');const caption=document.createElement('span');caption.textContent='Incluir en Word';check.onchange=()=>{check.checked?selection.add(saved.id):selection.delete(saved.id);sync()};label.append(check,badge,caption);card.prepend(label);selectionControls.set(saved.id,{check,badge,card,name:saved.name||'Mi cotización'})});sync()};
   all.onclick=()=>{savedQuotes.forEach(q=>selection.add(q.id));renderSaved()};none.onclick=()=>{selection.clear();renderSaved()};
   async function readPhoto(id){
     const record=await readQuotePhoto(id);if(!record?.blob)return null;
@@ -23421,7 +23428,7 @@ globalThis.CotizaWord={
   }
   button.onclick=async()=>{
     if(exporting||!selection.size)return;
-    const chosen=savedQuotes.filter(q=>selection.has(q.id)).map(q=>({...q,items:q.items.map(x=>({...x,priceMeta:x.priceMeta?{...x.priceMeta}:undefined}))}));
+    const chosen=[...selection].map(id=>savedQuotes.find(q=>q.id===id)).filter(Boolean).map(q=>({...q,items:q.items.map(x=>({...x,priceMeta:x.priceMeta?{...x.priceMeta}:undefined}))}));
     if(chosen.some(q=>quotePhotoBusy.has(q.id))){status.textContent='Espera a que termine de guardarse la fotografía.';return}
     exporting=true;status.textContent='Preparando el Word y sus fotografías…';button.textContent='Preparando Word…';renderSaved();
     try{
