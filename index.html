@@ -94,8 +94,8 @@ function normalizeStoredPrice(item){if(item.priceMeta&&item.priceMeta.mode!=='no
 function renderQuote(){
   if(!quote.length){$('quoteBody').innerHTML='<div class="empty"><h3>Aún no agregas productos</h3><p>Busca un producto y toca el botón +.</p></div>';return}
   const box=document.createElement('div');
-  const loaded=products.filter(p=>catalogPrice(p.sku)).length;
-  box.innerHTML='<div class="price-settings"><strong>Referencia web · validar en tienda</strong><small>Esta versión calcula sin API ni consultas automáticas a internet. '+loaded+' de '+products.length+' SKU tienen un precio incorporado. Los precios pendientes pueden ingresarse manualmente. Los valores son una referencia para el pilotaje; confirma su vigencia antes de vender.</small></div><div class="items"></div>';
+
+  box.innerHTML='<div class="items"></div>';
   const items=box.querySelector('.items');
   quote.forEach(x=>{
     const d=document.createElement('article');d.className='item';
@@ -103,7 +103,7 @@ function renderQuote(){
     renderProductImage(d.querySelector('.quote-image'),x);
     const status=document.createElement('p');status.className='price-status';
     if(x.priceStatus==='pending'){status.classList.add('price-pending');status.textContent=(x.priceIssue||'Precio pendiente de verificación.')+(x.price?' El valor anterior no se incluye en el total.':'')}
-    else if(x.priceMeta){status.textContent=x.priceMeta.basis+' · '+new Date(x.priceMeta.checkedAt).toLocaleString('es-CL')+' · ';try{const u=new URL(x.priceMeta.source);if(u.protocol==='https:'&&u.hostname==='www.sodimac.cl'){const link=document.createElement('a');link.href=u.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Ver fuente';status.append(link)}}catch{}}
+    else if(x.priceMeta){status.textContent=x.priceMeta.basis+' · ';try{const u=new URL(x.priceMeta.source);if(u.protocol==='https:'&&u.hostname==='www.sodimac.cl'){const link=document.createElement('a');link.href=u.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Ver fuente';status.append(link)}}catch{}}
     else status.textContent=hasPrice(x)?'Precio ingresado manualmente.':'Precio pendiente.';
     d.append(status);
     d.querySelector('.remove').onclick=()=>{quote=quote.filter(i=>i.sku!==x.sku);save();renderQuote()};
@@ -24336,10 +24336,11 @@ globalThis.CotizaWord={
 
 /* Extend Guardados with persistent pinning and independent Word selection. */
 (()=>{
-  const selection=new Set(),selectionControls=new Map();let exporting=false;
+  const selection=new Set(),selectionControls=new Map();let exporting=false,pinnedCollapsed=false;
   const style=document.createElement('style');style.textContent='.saved-word-select{display:flex;align-items:center;gap:10px;min-height:44px;margin:0 0 12px;font-size:15px;color:#334c60;cursor:pointer}.saved-word-select input{width:22px;height:22px;accent-color:#0076ba}.saved-word-tools{display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}.saved-word-tools button{min-height:44px;border:1px solid #d4e0e8;border-radius:10px;padding:9px 13px;background:white;color:#174763;font:inherit;cursor:pointer}.saved-word-footer{margin:20px 0 30px;padding:18px;background:#fff;border:1px solid #d4e0e8;border-radius:14px}.saved-word-footer button{width:100%;min-height:48px;border:0;border-radius:10px;background:#0076ba;color:white;font-size:16px;font-weight:700;cursor:pointer}.saved-word-footer button:disabled{opacity:.5;cursor:default}.saved-word-status{font-size:14px;line-height:1.5;margin:10px 0}.saved-word-note{font-size:14px;color:#5c7182;line-height:1.5}';document.head.append(style);
   style.textContent+='.saved-word-footer{margin:0 0 12px}.saved-word-order{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;padding:0 7px;border-radius:50%;background:#0076ba;color:white;font-weight:700;font-size:16px}.saved-word-order[hidden]{display:none}.saved-card.word-selected{border-color:#0076ba}';
   style.textContent+='.saved-card{position:relative}.saved-word-select{padding-right:112px}.saved-pin{position:absolute;right:14px;top:14px;min-height:44px;padding:8px 14px;border:1px solid #cbdbe6;border-radius:10px;background:#fff;color:#145575;font:inherit;font-size:14px;font-weight:700;cursor:pointer}.saved-pin[aria-pressed="true"]{background:#e4f3ff;border-color:#8bc5e8;color:#005f96}.saved-card.is-pinned{background:#f7fbff}.saved-pin:disabled{opacity:.5;cursor:default}.saved-group-heading{margin:4px 0 0;padding:7px 2px;color:#42647a;font-size:14px;font-weight:700}.saved-group-heading.separated{margin-top:14px;padding-top:18px;border-top:1px solid #d6e1e9}';
+  style.textContent+='.saved-card[hidden]{display:none!important}.saved-pinned-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.saved-pinned-toggle{min-height:44px;flex-shrink:0;padding:8px 14px;border:1px solid #bdd5e5;border-radius:10px;background:#edf6fc;color:#075b8c;font:inherit;font-size:14px;font-weight:700;cursor:pointer}.saved-pinned-toggle:focus-visible{outline:3px solid #0076ba;outline-offset:2px}';
   const tools=document.createElement('div');tools.className='saved-word-tools';
   const all=document.createElement('button');all.type='button';all.textContent='Seleccionar todas';const none=document.createElement('button');none.type='button';none.textContent='Quitar selección';tools.append(all,none);$('savedList').before(tools);
   const footer=document.createElement('div');footer.className='saved-word-footer';
@@ -24357,7 +24358,7 @@ globalThis.CotizaWord={
   renderSaved=function(){
     originalRender();selectionControls.clear();const list=$('savedList'),cards=[...list.children],byId=new Map();
     savedQuotes.forEach((saved,index)=>{
-      const card=cards[index];if(!card)return;byId.set(saved.id,card);card.setAttribute('data-saved-quote-id',saved.id);card.classList.toggle('is-pinned',saved.pinned===true);
+      const card=cards[index];if(!card)return;byId.set(saved.id,card);card.id='saved-quote-card-'+index;card.setAttribute('data-saved-quote-id',saved.id);card.classList.toggle('is-pinned',saved.pinned===true);card.hidden=saved.pinned===true&&pinnedCollapsed;
       const label=document.createElement('label');label.className='saved-word-select';const check=document.createElement('input');check.type='checkbox';check.checked=selection.has(saved.id);check.disabled=exporting;
       const badge=document.createElement('span');badge.className='saved-word-order';badge.hidden=true;badge.setAttribute('aria-hidden','true');const caption=document.createElement('span');caption.textContent='Seleccionar para unir';
       check.onchange=()=>{check.checked?selection.add(saved.id):selection.delete(saved.id);sync()};label.append(check,badge,caption);card.prepend(label);selectionControls.set(saved.id,{check,badge,card,name:saved.name||'Mi cotización'});
@@ -24369,8 +24370,15 @@ globalThis.CotizaWord={
       };card.append(pin);
     });
     if(savedQuotes.some(q=>q.pinned===true)){
-      const heading=document.createElement('p');heading.className='saved-group-heading';heading.textContent='Fijadas';list.append(heading);
-      for(const q of displayOrder().filter(q=>q.pinned===true))list.append(byId.get(q.id));
+      const pinned=displayOrder().filter(q=>q.pinned===true);
+      const heading=document.createElement('p');heading.className='saved-group-heading saved-pinned-heading';
+      const headingText=document.createElement('span');headingText.textContent='Fijadas ('+pinned.length+')';
+      const toggle=document.createElement('button');toggle.type='button';toggle.id='togglePinnedSaved';toggle.className='saved-pinned-toggle';
+      toggle.setAttribute('aria-controls',pinned.map(q=>byId.get(q.id).id).join(' '));
+      const updateCollapsed=()=>{toggle.textContent=pinnedCollapsed?'Mostrar fijadas':'Minimizar fijadas';toggle.setAttribute('aria-expanded',String(!pinnedCollapsed));for(const q of pinned)byId.get(q.id).hidden=pinnedCollapsed};
+      toggle.onclick=()=>{pinnedCollapsed=!pinnedCollapsed;updateCollapsed()};updateCollapsed();
+      heading.append(headingText,toggle);list.append(heading);
+      for(const q of pinned)list.append(byId.get(q.id));
       if(savedQuotes.some(q=>q.pinned!==true)){const other=document.createElement('p');other.className='saved-group-heading separated';other.textContent='Otras cotizaciones';list.append(other);for(const q of displayOrder().filter(q=>q.pinned!==true))list.append(byId.get(q.id))}
     }
     sync();
