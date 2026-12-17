@@ -165,8 +165,8 @@ async function populateQuotePhotoButton(button,saved,renderId){
     if(record?.blob instanceof Blob){
       const url=URL.createObjectURL(record.blob);quotePhotoURLs.set(saved.id,url);
       const image=document.createElement('img');image.src=url;image.alt='Foto de '+(saved.name||'la cotización');
-      const label=document.createElement('span');label.textContent='Ver foto';button.replaceChildren(image,label);
-      button.setAttribute('aria-label','Ver foto de '+saved.name);button.onclick=()=>showQuotePhoto(saved.id,record.blob);
+      const label=document.createElement('span');label.textContent='Ver foto';button.replaceChildren(quoteThumbnail(image,record.crop),label);
+      button.setAttribute('aria-label','Ver foto de '+saved.name);button.onclick=()=>showQuotePhoto(saved.id,record);
     }else{cameraButtonContent(button);button.onclick=()=>startQuotePhoto(saved.id)}
   }catch{if(renderId!==quotePhotoRender)return;cameraButtonContent(button);button.onclick=()=>startQuotePhoto(saved.id)}
   if(renderId===quotePhotoRender)button.disabled=quotePhotoBusy.has(saved.id);
@@ -201,23 +201,225 @@ async function attachQuotePhoto(id,file){
   }catch(error){photoStatus(error.message||'No se pudo guardar la foto. La foto anterior se conserva.')}
   finally{quotePhotoBusy.delete(id);renderSaved()}
 }
+// Cropping is a reversible view on the existing photo. Coordinates are integer
+// edges in the stored image, never CSS units or pixels of a previous crop.
+function shiftPhotoCrop(box,handle,dx,dy,minW=1,minH=1){
+  const {W,H,l,t,r,b}=box,clamp=(v,a,z)=>Math.max(a,Math.min(z,v));
+  dx=Math.round(dx);dy=Math.round(dy);
+  if(handle==='move'){
+    dx=clamp(dx,-l,W-r);dy=clamp(dy,-t,H-b);
+    return {W,H,l:l+dx,r:r+dx,t:t+dy,b:b+dy};
+  }
+  return {W,H,
+    l:handle.includes('w')?clamp(l+dx,0,r-Math.min(minW,r-l)):l,
+    r:handle.includes('e')?clamp(r+dx,l+Math.min(minW,r-l),W):r,
+    t:handle.includes('n')?clamp(t+dy,0,b-Math.min(minH,b-t)):t,
+    b:handle.includes('s')?clamp(b+dy,t+Math.min(minH,b-t),H):b};
+}
+function fullPhotoBox(W,H){return {W,H,l:0,t:0,r:W,b:H}}
+function samePhotoBox(a,b){return ['l','t','r','b','W','H'].every(key=>a[key]===b[key])}
+function quoteThumbnail(image,crop){
+  if(!crop)return image;
+  const {W,H,l,t,r,b}=crop,frame=document.createElement('span'),scale=Math.min(81/(r-l),72/(b-t));
+  frame.style.cssText='position:relative;overflow:hidden;display:block;border-radius:8px;';
+  frame.style.width=(r-l)*scale+'px';frame.style.height=(b-t)*scale+'px';
+  Object.assign(image.style,{position:'absolute',maxWidth:'none',width:W*scale+'px',height:H*scale+'px',left:-l*scale+'px',top:-t*scale+'px',borderRadius:'0'});
+  frame.append(image);return frame;
+}
+async function quotePhotoOutput(record){
+  if(!record.crop)return record.blob;
+  const {l,t,r,b,W,H}=record.crop,url=URL.createObjectURL(record.blob),canvas=document.createElement('canvas');
+  try{
+    const image=await new Promise((resolve,reject)=>{
+      const im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('No se pudo leer la foto guardada.'));im.src=url;
+    });
+    if(image.naturalWidth!==W||image.naturalHeight!==H||l<0||t<0||r>W||b>H||r<=l||b<=t)throw Error('El recorte no coincide con la foto guardada.');
+    canvas.width=r-l;canvas.height=b-t;
+    const ctx=canvas.getContext('2d');if(!ctx)throw Error('No se pudo preparar el recorte.');
+    ctx.drawImage(image,l,t,r-l,b-t,0,0,r-l,b-t);
+    return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('No se pudo generar el recorte.')),'image/jpeg',.96));
+  }finally{URL.revokeObjectURL(url);canvas.width=canvas.height=0}
+}
+async function storePhotoCrop(record,crop){
+  const db=await openQuotePhotoDB();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('quotePhotos','readwrite'),store=tx.objectStore('quotePhotos'),get=store.get(record.id);
+    let saved,problem;
+    get.onsuccess=()=>{
+      const current=get.result;
+      if(!current?.blob||current.updatedAt!==record.updatedAt||current.cropVersion!==record.cropVersion){
+        problem='La foto cambió en otra ventana. Vuelve a abrir Guardados.';tx.abort();return;
+      }
+      saved={...current,cropVersion:(current.cropVersion||0)+1,updatedAt:new Date().toISOString()};
+      if(crop)saved.crop=crop;else delete saved.crop;
+      try{store.put(saved)}catch{tx.abort()}
+    };
+    tx.oncomplete=()=>resolve(saved);
+    tx.onabort=()=>reject(Error(problem||(tx.error?.name==='QuotaExceededError'?'No hay espacio para guardar el recorte.':'No se pudo guardar el recorte.')+' Se conserva la foto anterior.'));
+  });
+}
 function closeQuotePhoto(){
-  if(!quotePhotoViewer)return;
-  const viewer=quotePhotoViewer;quotePhotoViewer=null;viewer.element.remove();URL.revokeObjectURL(viewer.url);document.removeEventListener('keydown',viewer.onKey);viewer.returnFocus?.focus();
+  const v=quotePhotoViewer;if(!v||v.busy)return;
+  quotePhotoViewer=null;v.element.remove();v.urls.forEach(url=>URL.revokeObjectURL(url));
+  document.removeEventListener('keydown',v.onKey);document.body.style.overflow=v.overflow;
+  const focus=v.returnFocus?.isConnected?v.returnFocus:[...$('savedList').children].find(el=>el.dataset.savedQuoteId===String(v.id))?.querySelector('.saved-photo-button');
+  focus?.focus({preventScroll:true});
 }
-function showQuotePhoto(id,blob){
-  const saved=savedQuotes.find(saved=>saved.id===id);if(!saved)return;
-  closeQuotePhoto();const previousFocus=document.activeElement,url=URL.createObjectURL(blob),overlay=document.createElement('div');overlay.className='photo-overlay';
-  const panel=document.createElement('section');panel.className='photo-dialog';panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-labelledby','quotePhotoTitle');
-  const head=document.createElement('div');head.className='photo-dialog-head';const title=document.createElement('h2');title.id='quotePhotoTitle';title.textContent=saved.name||'Foto de la cotización';
-  const close=document.createElement('button');close.type='button';close.className='photo-close';close.textContent='×';close.setAttribute('aria-label','Cerrar foto');close.onclick=closeQuotePhoto;head.append(title,close);
-  const image=document.createElement('img');image.className='quote-record-photo';image.src=url;image.alt='Contenido de '+(saved.name||'la cotización');
-  const actions=document.createElement('div');actions.className='photo-dialog-actions';const replace=document.createElement('button');replace.type='button';replace.className='photo-replace';replace.textContent='Tomar otra foto';replace.onclick=()=>startQuotePhoto(id);
-  const remove=document.createElement('button');remove.type='button';remove.className='photo-remove';remove.textContent='Quitar foto';remove.onclick=async()=>{if(!confirm('¿Quitar la foto de esta cotización?'))return;remove.disabled=true;try{await eraseQuotePhoto(id);closeQuotePhoto();renderSaved();photoStatus('Foto eliminada.')}catch(error){remove.disabled=false;photoStatus(error.message)}};
-  actions.append(replace,remove);panel.append(head,image,actions);overlay.append(panel);overlay.onclick=event=>{if(event.target===overlay)closeQuotePhoto()};
-  const onKey=event=>{if(event.key==='Escape')closeQuotePhoto();if(event.key==='Tab'){const focusable=[close,replace,remove],index=focusable.indexOf(document.activeElement);if(event.shiftKey&&index<=0){event.preventDefault();remove.focus()}else if(!event.shiftKey&&index===focusable.length-1){event.preventDefault();close.focus()}}};
-  quotePhotoViewer={element:overlay,url,onKey,returnFocus:previousFocus};document.body.append(overlay);document.addEventListener('keydown',onKey);close.focus();
+function showQuotePhoto(id,record){
+  const saved=savedQuotes.find(q=>q.id===id);if(!saved||quotePhotoViewer?.busy)return;
+  closeQuotePhoto();
+  const overlay=document.createElement('div');overlay.className='photo-overlay';
+  overlay.innerHTML='<section class="photo-dialog cp-photo" role="dialog" aria-modal="true" aria-labelledby="quotePhotoTitle">'+
+    '<div class="photo-dialog-head"><h2 id="quotePhotoTitle"></h2><button class="photo-close" type="button" aria-label="Cerrar foto">×</button></div>'+
+    '<div class="cp-view"><img class="quote-record-photo" alt=""><div class="photo-dialog-actions">'+
+    '<button class="photo-replace cp-edit" type="button"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></svg>Recortar foto</button>'+
+    '<a class="cp-download">Descargar foto</a><button type="button" class="cp-replace">Tomar otra foto</button><button type="button" class="photo-remove">Quitar foto</button></div></div>'+
+    '<div class="cp-editor" hidden><p>Arrastra las esquinas para recortar. Mueve el centro para ajustar el encuadre.</p>'+
+    '<div class="cp-stage"><div class="cp-surface"><img draggable="false" alt="Foto completa guardada"><div class="cp-mask"><div class="cp-selection"></div></div><div class="cp-handles"></div></div></div>'+
+    '<div class="cp-options"><output></output><button type="button" class="cp-reset">Foto completa</button></div>'+
+    '<div class="photo-dialog-actions"><button type="button" class="cp-cancel">Cancelar</button><button type="button" class="photo-replace cp-save">Guardar recorte</button></div></div>'+
+    '<div role="status" class="cp-feedback" aria-live="polite"></div></section>';
+  const q=selector=>overlay.querySelector(selector),panel=q('.cp-photo'),title=q('h2'),close=q('.photo-close'),view=q('.cp-view'),editor=q('.cp-editor');
+  const preview=q('.quote-record-photo'),download=q('.cp-download'),edit=q('.cp-edit'),reset=q('.cp-reset'),saveBtn=q('.cp-save'),status=q('.cp-feedback');
+  const surface=q('.cp-surface'),source=q('.cp-surface img'),selection=q('.cp-selection'),handles=q('.cp-handles');
+  const v={id,element:overlay,returnFocus:document.activeElement,overflow:document.body.style.overflow,urls:[],busy:false};
+  const name=saved.name||'Foto de la cotización';
+  const urlFor=blob=>{const url=URL.createObjectURL(blob);v.urls.push(url);return url};
+  let box,initial,full,drag=null,previewURL=null;
+  const notify=msg=>{status.textContent=msg;if(msg)status.scrollIntoView({block:'nearest'})};
+  function setBusy(on){
+    v.busy=on;
+    for(const btn of panel.querySelectorAll('button'))btn.disabled=on;
+    if(!on&&box&&!editor.hidden)paint();
+  }
+  function display(blob){
+    if(previewURL)URL.revokeObjectURL(previewURL);
+    previewURL=urlFor(blob);preview.src=previewURL;preview.alt='Contenido de '+name;
+    download.href=previewURL;
+    download.download=(name.replace(/[^a-z0-9áéíóúñü -]/gi,'_').slice(0,75).trim()||'Cotización')+(record.crop?'-recorte':'')+(blob.type==='image/png'?'.png':'.jpg');
+  }
+  function showView(){
+    editor.hidden=true;view.hidden=false;title.textContent=name;panel.scrollTop=0;drag=null;
+    close.setAttribute('aria-label','Cerrar foto');edit.focus({preventScroll:true});
+  }
+  function cancel(){if(v.busy)return;if(editor.hidden)closeQuotePhoto();else{showView();notify('')}}
+  function paint(){
+    const {W,H,l,r,t,b}=box;
+    for(const el of [selection,handles])Object.assign(el.style,{left:100*l/W+'%',top:100*t/H+'%',width:100*(r-l)/W+'%',height:100*(b-t)/H+'%'});
+    q('output').textContent=(r-l)+' × '+(b-t)+' px';
+    const isFull=samePhotoBox(box,full);
+    reset.disabled=isFull;saveBtn.disabled=samePhotoBox(box,initial)||v.busy;
+    saveBtn.textContent=isFull&&record.crop?'Restaurar foto':'Guardar recorte';
+  }
+  const controls={nw:'Esquina superior izquierda',ne:'Esquina superior derecha',sw:'Esquina inferior izquierda',se:'Esquina inferior derecha'};
+  for(const [handle,label] of Object.entries({...controls,move:'Mover recorte'})){
+    const button=document.createElement('button');button.type='button';button.dataset.handle=handle;
+    button.setAttribute('aria-label',label);button.title=label;
+    button.onkeydown=e=>{
+      const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+      if(!delta||v.busy)return;e.preventDefault();
+      const step=e.shiftKey?10:1;
+      box=shiftPhotoCrop(box,handle,delta[0]*step,delta[1]*step,Math.ceil(box.W*42/surface.clientWidth),Math.ceil(box.H*42/surface.clientHeight));paint();
+    };
+    handles.append(button);
+  }
+  surface.onpointerdown=e=>{
+    if(v.busy||drag||e.button!==0)return;
+    const rect=surface.getBoundingClientRect(),x=(e.clientX-rect.left)/rect.width*box.W,y=(e.clientY-rect.top)/rect.height*box.H;
+    let handle=e.target.dataset.handle;
+    if(!handle){
+      const ax=Math.min(Math.abs(x-box.l),Math.abs(x-box.r))*rect.width/box.W;
+      const ay=Math.min(Math.abs(y-box.t),Math.abs(y-box.b))*rect.height/box.H;
+      handle=(ay<14?(y<(box.t+box.b)/2?'n':'s'):'')+(ax<14?(x<(box.l+box.r)/2?'w':'e'):'');
+      if(!handle)return;
+    }
+    e.preventDefault();surface.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,handle,box,rect,x:e.clientX,y:e.clientY};
+  };
+  surface.onpointermove=e=>{
+    if(!drag||drag.id!==e.pointerId||v.busy)return;
+    const sx=drag.box.W/drag.rect.width,sy=drag.box.H/drag.rect.height;
+    box=shiftPhotoCrop(drag.box,drag.handle,(e.clientX-drag.x)*sx,(e.clientY-drag.y)*sy,Math.ceil(46*sx),Math.ceil(46*sy));
+    paint();
+  };
+  surface.onpointerup=surface.onpointercancel=surface.onlostpointercapture=e=>{if(drag?.id===e.pointerId)drag=null};
+  reset.onclick=()=>{box=full;paint()};
+  edit.onclick=()=>{
+    if(!full)return;
+    initial=box=record.crop||full;view.hidden=true;editor.hidden=false;title.textContent='Recortar foto';
+    close.setAttribute('aria-label','Cancelar recorte');paint();panel.scrollTop=0;notify('');
+    q('.cp-cancel').focus({preventScroll:true});
+  };
+  close.onclick=q('.cp-cancel').onclick=cancel;
+  overlay.onclick=e=>{if(e.target===overlay&&editor.hidden)cancel()};
+  q('.cp-replace').onclick=()=>startQuotePhoto(id);
+  q('.photo-remove').onclick=async()=>{
+    if(v.busy||!confirm('¿Quitar la foto de esta cotización, incluido el original?'))return;
+    setBusy(true);
+    try{await eraseQuotePhoto(id);setBusy(false);closeQuotePhoto();renderSaved();photoStatus('Foto eliminada.')}
+    catch(error){setBusy(false);notify(error.message)}
+  };
+  saveBtn.onclick=async()=>{
+    if(v.busy||drag||samePhotoBox(box,initial))return;
+    const crop=samePhotoBox(box,full)?null:box;
+    setBusy(true);notify('Guardando…');
+    try{
+      const blob=await quotePhotoOutput({...record,crop});
+      record=await storePhotoCrop(record,crop);
+      display(blob);setBusy(false);showView();renderSaved();
+      const msg=crop?'Recorte guardado. Puedes recuperar la foto completa.':'Foto completa restaurada.';
+      photoStatus(msg);notify(msg);
+    }catch(error){setBusy(false);notify(error.message||'No se pudo guardar el recorte.')}
+  };
+  v.onKey=e=>{
+    if(e.key==='Escape'){e.preventDefault();cancel()}
+    if(e.key!=='Tab')return;
+    const items=[...panel.querySelectorAll('button:not(:disabled),a[href]')].filter(el=>el.getClientRects().length);
+    const i=items.indexOf(document.activeElement);
+    if(i<0||(!e.shiftKey&&i===items.length-1)||(e.shiftKey&&i===0)){
+      e.preventDefault();(e.shiftKey?items[items.length-1]:items[0])?.focus();
+    }
+  };
+  quotePhotoViewer=v;document.body.style.overflow='hidden';document.body.append(overlay);
+  document.addEventListener('keydown',v.onKey);title.textContent=name;close.focus();
+  edit.disabled=true;
+  source.onload=()=>{
+    if(quotePhotoViewer!==v)return;
+    const w=source.naturalWidth,h=source.naturalHeight;
+    full=fullPhotoBox(w,h);surface.style.setProperty('--ratio',String(w/h));surface.style.aspectRatio=w+' / '+h;
+    edit.disabled=false;
+  };
+  source.onerror=()=>notify('No se pudo abrir la foto guardada.');
+  source.src=urlFor(record.blob);
+  if(record.crop){
+    download.hidden=true;
+    quotePhotoOutput(record).then(blob=>{
+      if(quotePhotoViewer===v&&!previewURL){display(blob);download.hidden=false}
+    }).catch(error=>{if(quotePhotoViewer===v)notify(error.message)});
+  }else display(record.blob);
 }
+const quoteCropStyle=document.createElement('style');
+quoteCropStyle.textContent=[
+'.cp-photo{overscroll-behavior:contain;max-height:92vh;max-height:92dvh;max-width:100%}.cp-photo [hidden]{display:none!important}',
+'.cp-photo .photo-dialog-actions{grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:12px;gap:9px}',
+'.cp-photo .photo-dialog-actions>*{display:flex;align-items:center;justify-content:center;gap:6px;min-height:48px;padding:9px 6px;font:inherit;font-size:14px;text-align:center;font-weight:700;border-radius:11px;text-decoration:none;cursor:pointer}',
+'.cp-photo .cp-download,.cp-replace,.cp-cancel,.cp-reset{color:var(--brand-blue);background:#f0f7fc;border:1px solid #bdd7ea}',
+'.cp-photo button:disabled{opacity:.52;cursor:default}.cp-photo :focus-visible{outline:3px solid #f29a19;outline-offset:2px}',
+'.cp-editor p,.cp-feedback:not(:empty){margin:0;padding:0 16px 14px;font-size:14px;line-height:1.45;color:#455b6c}.cp-feedback:not(:empty){color:#064d79}',
+'.cp-stage{padding:22px;background:#162735;display:flex;align-items:center;justify-content:center;touch-action:none;overflow:hidden}',
+'.cp-surface{position:relative;width:100%;max-width:calc(var(--ratio)*48vh);max-width:calc(var(--ratio)*clamp(135px,100dvh - 360px,54dvh));touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}',
+'.cp-surface img,.cp-mask{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.cp-mask{overflow:hidden}',
+'.cp-selection,.cp-handles{position:absolute}.cp-selection{box-shadow:0 0 0 2000px #061b2fb5;outline:2px solid white;outline-offset:-2px;background:linear-gradient(to right,transparent 33%,#ffffff91 33%,#ffffff91 33.4%,transparent 33.4%,transparent 66.4%,#ffffff91 66.4%,#ffffff91 66.8%,transparent 66.8%),linear-gradient(to bottom,transparent 33%,#ffffff91 33%,#ffffff91 33.4%,transparent 33.4%,transparent 66.4%,#ffffff91 66.4%,#ffffff91 66.8%,transparent 66.8%)}',
+'.cp-handles button{position:absolute;width:44px;height:44px;min-height:0;min-width:0;padding:0;border:0;background:transparent;touch-action:none;border-radius:0;z-index:1}',
+'.cp-handles button:not([data-handle=move])::after{content:"";position:absolute;inset:12px;border:3px solid white;border-radius:50%;background:#0076ba;box-shadow:0 1px 5px #0009}',
+'.cp-handles [data-handle=nw]{left:-22px;top:-22px;cursor:nwse-resize}.cp-handles [data-handle=ne]{right:-22px;top:-22px;cursor:nesw-resize}.cp-handles [data-handle=se]{right:-22px;bottom:-22px;cursor:nwse-resize}.cp-handles [data-handle=sw]{left:-22px;bottom:-22px;cursor:nesw-resize}',
+'.cp-handles [data-handle=move]{inset:0;width:100%;height:100%;cursor:move;z-index:0}.cp-options{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px 0;font-size:14px;color:#40596c;font-variant-numeric:tabular-nums}',
+'.cp-reset{border-radius:10px;min-height:44px;padding:8px 12px;font:inherit;font-weight:700}.cp-photo .quote-record-photo{max-height:54dvh}',
+'@media(max-width:355px){.cp-edit svg{display:none}.cp-photo .photo-dialog-actions{padding:10px;gap:6px}}'
+].join('');
+document.head.append(quoteCropStyle);
+
+
 $('savedPhotoInput').onchange=event=>{const id=quotePhotoTarget;quotePhotoTarget='';const file=event.target.files?.[0];event.target.value='';if(file)return attachQuotePhoto(id,file)};
 $('savedPhotoInput').oncancel=()=>{quotePhotoTarget=''};
 
@@ -24386,7 +24588,7 @@ globalThis.CotizaWord={
   all.onclick=()=>{displayOrder().forEach(q=>selection.add(q.id));renderSaved()};none.onclick=()=>{selection.clear();renderSaved()};
   async function readPhoto(id){
     const record=await readQuotePhoto(id);if(!record?.blob)return null;
-    const blob=record.blob,url=URL.createObjectURL(blob);
+    const blob=await quotePhotoOutput(record),url=URL.createObjectURL(blob);
     try{
       const image=await new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('No se pudo abrir una de las fotografías adjuntas.'));im.src=url});
       let binary=blob,type=blob.type==='image/png'?'png':'jpg';
